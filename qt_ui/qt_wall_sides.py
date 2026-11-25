@@ -313,7 +313,12 @@ class WallSidesDialog(QDialog):
         self.direction.blockSignals(True)
         self.direction.setCurrentIndex(self.direction.findData(side.side))
         self.direction.blockSignals(False)
-        self.direction.setVisible(side.open and side.shape.get('wall', {}).get('reference') != 'axis')
+        profile = side.shape.get('wall', {})
+        visible = side.open and profile.get('reference') != 'axis'
+        fixed_direction = self.converted and bool(profile)
+        self.direction.setVisible(visible)
+        self.direction.setEnabled(visible and not fixed_direction)
+        self.direction.setToolTip(self.owner.tr('wall_sides_existing_references') if fixed_direction else '')
         self.draw_preview()
 
     def change_appearance(self):
@@ -354,7 +359,7 @@ class WallSidesDialog(QDialog):
 
     def change_direction(self):
         row = self.table.currentRow()
-        if row >= 0:
+        if row >= 0 and self.direction.isEnabled():
             self.sides[row] = replace(self.sides[row], side=self.direction.currentData())
             self.refresh()
 

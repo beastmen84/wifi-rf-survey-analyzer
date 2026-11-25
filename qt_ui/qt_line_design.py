@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QDoubleS
 from app_core.units import distance_unit_label, display_units_to_meters, meters_to_display_units
 from qt_ui.scaling import widget_px
 from survey.plan_geometry import rotate_degrees, segment_bounds
+from survey.planar_geometry import point_projection
 
 
 class LineSizeDialog(QDialog):
@@ -117,13 +118,27 @@ class LineDesignController:
     def compensate(self, line):
         if self.raw_placement or line.length() == 0:
             return line
-        before,after = self.attachments().clear_ends((line.x1(),line.y1()),(line.x2(),line.y2()))
-        direction = (line.p2()-line.p1())/line.length()
+        before, after = self.attachments().clear_ends((line.x1(), line.y1()), (line.x2(), line.y2()))
+        if not before and not after:
+            return line
+        direction = (line.p2() - line.p1()) / line.length()
         # Keep the snapped reference endpoint, extending only the free end.
         if before:
-            return QLineF(line.p1(),line.p2()+direction*before)
-        if after:
-            return QLineF(line.p1()-direction*after,line.p2())
+            line.setP2(line.p2() + direction * before)
+        else:
+            line.setP1(line.p1() - direction * after)
+        a, b, middle = line.p1().toTuple(), line.p2().toTuple(), line.center().toTuple()
+
+        def still_aligned(guide):
+            if any(math.dist(guide.point, anchor) <= 1e-7 for anchor in (a, b, middle)):
+                return True
+            if guide.kind != "edge" or guide.axis not in ("x", "y"):
+                return False
+            axis = 0 if guide.axis == "x" else 1
+            return (abs(a[axis] - b[axis]) <= 1e-7
+                    and math.dist(guide.point, point_projection(guide.point, a, b)) <= 1e-7)
+
+        self.drawing.snap_guides = tuple(guide for guide in self.drawing.snap_guides if still_aligned(guide))
         return line
 
     def measured_line(self, line):

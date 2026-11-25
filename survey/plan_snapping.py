@@ -35,6 +35,18 @@ def overlap(start, extent, span):
     return start <= span[1] + 1e-9 and start + extent >= span[0] - 1e-9
 
 
+def axis_score(xt, yt, x, y):
+    x_edge, y_edge = xt.kind == "edge", yt.kind == "edge"
+    dx2, dy2 = (xt.value - x) ** 2, (yt.value - y) ** 2
+    return (-(x_edge + y_edge), dx2 * x_edge + dy2 * y_edge,
+            -((xt.kind == "grid") + (yt.kind == "grid")), dx2 + dy2, xt.value, yt.value)
+
+
+def closer_than_axis(dx, dy, score):
+    edge_count, distance = -score[0], score[1]
+    return edge_count == 0 or (edge_count == 1 and dx * dx + dy * dy < distance - 1e-9)
+
+
 def nearest_grid(value, minimum, maximum, spacing):
     first, last = math.ceil(minimum / spacing - 1e-10), math.floor(maximum / spacing + 1e-10)
     if first > last:
@@ -109,7 +121,8 @@ class PlanSnapper:
     def nearby(values, positions, coordinate, tolerance):
         return values[bisect_left(positions, coordinate - tolerance):bisect_right(positions, coordinate + tolerance)]
 
-    def snap(self, x, y, width, height, bounds, tolerance, grid=None, *, source_vertices=None):
+    def snap(self, x: float, y: float, width: float, height: float,
+             bounds: tuple[float, float, float, float], tolerance: float, grid=None, *, source_vertices=None):
         """Translate an anchor; zero width/height means a drag point.
 
         Existing corners take precedence, then valid edge alignments, then grid.
@@ -133,19 +146,10 @@ class PlanSnapper:
 
         if width or height:
             vertices.append((x + width / 2, y + height / 2))
-        point = self.point_snap(vertices, (x, y, x + width, y + height), bounds, tolerance)
+        box = (x, y, x + width, y + height)
+        point = self.point_snap(vertices, box, bounds, tolerance)
         if point is not None:
             return SnapResult(x + point.x, y + point.y, point.guides)
-
-        diagonal = self.edge_translation(vertices, self.oblique,
-                                          (x, y, x + width, y + height), bounds, tolerance)
-        if diagonal is not None:
-            dx, dy, guide = diagonal
-            return SnapResult(x + dx, y + dy, (guide,))
-        curved = self.curve_translation(vertices, (x, y, x + width, y + height), bounds, tolerance)
-        if curved is not None:
-            dx, dy, guide = curved
-            return SnapResult(x + dx, y + dy, (guide,))
 
         xs = self.axis_targets(x, y, height, x_offsets, self.vertical, self.v_positions,
                                left, max_x, tolerance, grid)
@@ -158,14 +162,14 @@ class PlanSnapper:
                     continue
                 if yt.kind == "edge" and not overlap(xt.value, width, yt.span):
                     continue
-                edge_count = (xt.kind == "edge") + (yt.kind == "edge")
-                grid_count = (xt.kind == "grid") + (yt.kind == "grid")
-                score = (-edge_count, -grid_count, (xt.value - x) ** 2 + (yt.value - y) ** 2,
-                         xt.value, yt.value)
-                choices.append((score, xt, yt))
-        _, xt, yt = min(choices, key=lambda choice: choice[0])
+                choices.append((axis_score(xt, yt, x, y), xt, yt))
+        score, xt, yt = min(choices, key=lambda choice: choice[0])
+        edge = self.nearest_edge(vertices, self.oblique, box, bounds, tolerance)
+        if edge is not None and closer_than_axis(edge[0], edge[1], score):
+            dx, dy, guide = edge
+            return SnapResult(x + dx, y + dy, (guide,))
         if grid and grid > 0 and xt.kind != "edge" and yt.kind != "edge":
-            snapped = snap_vertices_to_grid(vertices, (x, y, x + width, y + height), bounds, grid)
+            snapped = snap_vertices_to_grid(vertices, box, bounds, grid)
             return (SnapResult(x + snapped.x, y + snapped.y, snapped.guides)
                     if snapped is not None else SnapResult(x, y))
         guides = []
@@ -194,21 +198,25 @@ class PlanSnapper:
                 targets.append(AxisTarget(snapped, "grid"))
         return targets
 
-    def snap_drag(self, x, y, origin, bounds, tolerance, grid=None):
+    def snap_drag(self, x: float, y: float, origin: tuple[float, float],
+                  bounds: tuple[float, float, float, float], tolerance: float, grid=None):
         """Resize about a fixed origin, aligning the full draft's moving sides.
 
         A side may align with a finite target that intersects the draft's span,
         even when the pointer itself is beyond that segment. Unrelated distant
         projections are excluded. Numeric placement continues to use snap().
         """
-        direct = self.snap(x, y, 0, 0, bounds, tolerance)
         left, top, right, bottom = bounds
         ox, oy = origin
         if not all(math.isfinite(value) for value in origin) or not (left <= ox <= right and top <= oy <= bottom):
             raise ValueError("Invalid drag origin")
-        if any(guide.kind in ("corner", "midpoint", "area_center") or guide.axis in ("line", "curve") for guide in direct.guides):
-            return direct
+        if not all(math.isfinite(value) for value in (x, y, tolerance, *bounds)) or tolerance < 0:
+            raise ValueError("Invalid snapping coordinates")
         x, y = min(max(x, left), right), min(max(y, top), bottom)
+        box, vertices = (x, y, x, y), [(x, y)]
+        point = self.point_snap(vertices, box, bounds, tolerance)
+        if point is not None:
+            return SnapResult(x + point.x, y + point.y, point.guides)
         xs = self.axis_targets(x, min(oy, y), abs(y - oy), (0,), self.vertical, self.v_positions,
                                left, right, tolerance, grid)
         ys = self.axis_targets(y, min(ox, x), abs(x - ox), (0,), self.horizontal, self.h_positions,
@@ -220,11 +228,12 @@ class PlanSnapper:
                     continue
                 if yt.kind == "edge" and not overlap(min(ox, xt.value), abs(xt.value - ox), yt.span):
                     continue
-                score = (-((xt.kind == "edge") + (yt.kind == "edge")),
-                         -((xt.kind == "grid") + (yt.kind == "grid")),
-                         (xt.value - x) ** 2 + (yt.value - y) ** 2, xt.value, yt.value)
-                choices.append((score, xt, yt))
-        _, xt, yt = min(choices, key=lambda choice: choice[0])
+                choices.append((axis_score(xt, yt, x, y), xt, yt))
+        score, xt, yt = min(choices, key=lambda choice: choice[0])
+        edge = self.nearest_edge(vertices, self.oblique, box, bounds, tolerance)
+        if edge is not None and closer_than_axis(edge[0], edge[1], score):
+            dx, dy, guide = edge
+            return SnapResult(x + dx, y + dy, (guide,))
         guides = []
         for target, other, fixed, axis in ((xt, yt.value, oy, "x"), (yt, xt.value, ox, "y")):
             if target.kind == "edge":
@@ -237,7 +246,8 @@ class PlanSnapper:
             guides.append(SnapGuide("grid", (xt.value, yt.value)))
         return SnapResult(xt.value, yt.value, tuple(guides))
 
-    def snap_line(self, x, y, origin, horizontal, bounds, tolerance, grid=None):
+    def snap_line(self, x: float, y: float, origin: tuple[float, float], horizontal: bool,
+                  bounds: tuple[float, float, float, float], tolerance: float, grid=None):
         """Snap the moving endpoint on one axis, retaining the fixed line axis."""
         value, fixed = (x, origin[1]) if horizontal else (y, origin[0])
         minimum, maximum = (bounds[0], bounds[2]) if horizontal else (bounds[1], bounds[3])
@@ -250,27 +260,29 @@ class PlanSnapper:
                 chosen = min(vertices, key=lambda coordinate: (abs(coordinate - value), coordinate))
                 point = (chosen, fixed) if horizontal else (fixed, chosen)
                 return SnapResult(*point, (SnapGuide(kind, point),))
-        side = dict(x1=minimum if horizontal else fixed, y1=fixed if horizontal else minimum,
-                    x2=maximum if horizontal else fixed, y2=fixed if horizontal else maximum)
-        points = [point for curve in self.curves for point in line_curve_intersections(side, curve)
-                  if abs((point[0] if horizontal else point[1]) - value) <= tolerance]
-        if points:
-            chosen = min(points, key=lambda p: (abs((p[0] if horizontal else p[1]) - value), p))
-            return SnapResult(*chosen, (SnapGuide("edge", chosen, "curve"),))
         lines, positions = (self.vertical, self.v_positions) if horizontal else (self.horizontal, self.h_positions)
         targets = self.axis_targets(value, fixed, 0, (0,), lines, positions, minimum, maximum, tolerance, grid)
+        fixed_axis = 1 if horizontal else 0
         for line in self.oblique:
             a, b = (line["x1"], line["y1"]), (line["x2"], line["y2"])
-            fixed_axis = 1 if horizontal else 0
             low, high = sorted((a[fixed_axis], b[fixed_axis]))
             if low <= fixed <= high:
                 t = (fixed - a[fixed_axis]) / (b[fixed_axis] - a[fixed_axis])
                 candidate = a[1 - fixed_axis] + t * (b[1 - fixed_axis] - a[1 - fixed_axis])
                 if minimum <= candidate <= maximum and abs(candidate - value) <= tolerance:
                     targets.append(AxisTarget(candidate, "edge", candidate, (*a, *b)))
-        target = min(targets, key=lambda entry: (0 if entry.kind == "edge" else 1 if entry.kind == "grid" else 2,
+        side = dict(x1=minimum if horizontal else fixed, y1=fixed if horizontal else minimum,
+                    x2=maximum if horizontal else fixed, y2=fixed if horizontal else maximum)
+        for curve in self.curves:
+            for point in line_curve_intersections(side, curve):
+                candidate = point[1 - fixed_axis]
+                if minimum <= candidate <= maximum and abs(candidate - value) <= tolerance:
+                    targets.append(AxisTarget(candidate, "curve"))
+        target = min(targets, key=lambda entry: (0 if entry.kind in ("edge", "curve") else 1 if entry.kind == "grid" else 2,
                                                 abs(entry.value - value), entry.value))
         point = (target.value, fixed) if horizontal else (fixed, target.value)
+        if target.kind == "curve":
+            return SnapResult(*point, (SnapGuide("edge", point, "curve"),))
         guide = () if not target.kind else (SnapGuide(target.kind, point, "x" if horizontal else "y", target.span),)
         if len(target.span) == 4:
             guide = (SnapGuide("edge", point, "line", target.span),)
@@ -342,19 +354,21 @@ class PlanSnapper:
         point = self.point_snap(vertices, box, bounds, tolerance)
         if point is not None:
             return point
-        edge = self.edge_translation(vertices, self.segments, box, bounds, tolerance)
-        if edge:
+        edge = self.nearest_edge(vertices, self.segments, box, bounds, tolerance)
+        if edge is not None:
             dx, dy, guide = edge
-            return SnapResult(dx, dy, (guide,))
-        curved = self.curve_translation(vertices, box, bounds, tolerance)
-        if curved:
-            dx, dy, guide = curved
             return SnapResult(dx, dy, (guide,))
         if grid and grid > 0:
             snapped = snap_vertices_to_grid(vertices, box, bounds, grid)
             if snapped is not None:
                 return snapped
         return SnapResult(0, 0)
+
+    def nearest_edge(self, vertices, lines, box, bounds, tolerance):
+        straight = self.edge_translation(vertices, lines, box, bounds, tolerance)
+        curved = self.curve_translation(vertices, box, bounds, tolerance)
+        return min((edge for edge in (straight, curved) if edge is not None),
+                   key=lambda edge: edge[0] ** 2 + edge[1] ** 2, default=None)
 
     def curve_translation(self, vertices, box, bounds, tolerance):
         choices = []

@@ -23,6 +23,22 @@ def host(side=1):
     return dict(x1=100,y1=200,x2=700,y2=200,color='#475569',wall=profile)
 
 
+@pytest.mark.parametrize('snap_free_end', [True, False])
+def test_compensated_length_only_shows_guides_on_remaining_anchors(editor, snap_free_end):
+    owner, drawing = editor
+    lines = [host()]
+    if snap_free_end:
+        lines.append(dict(x1=400,y1=265,x2=500,y2=265,color='#475569'))
+    drawing.store(lines)
+    choose(owner, 'line')
+    drawing.line.angle = 90
+    drawing.line.begin_placement(65, QPointF(400, 200))
+    placed = drawing.line.geometry(QPointF(400, 200))
+    assert placed == QLineF(400, 200, 400, 270)
+    assert drawing.line.measured_line(placed).length() == pytest.approx(65)
+    assert [guide.point for guide in drawing.snap_guides] == ([] if snap_free_end else [(400, 200)])
+
+
 @pytest.mark.parametrize('side,sign,hidden', [(1,1,5),(-1,-1,5),(0,1,2.5),(0,-1,2.5)])
 @pytest.mark.parametrize('angle',[0,35,90,180])
 def test_exact_numeric_length_compensates_only_the_hidden_attachment(editor,side,sign,hidden,angle):

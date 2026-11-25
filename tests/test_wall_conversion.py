@@ -12,12 +12,14 @@ from survey.wall_conversion import convert_wall_reference, reference_regions
 from survey.wall_geometry import wall_solids, united
 from survey.wall_layout import plan_wall_layout, WallLayoutError
 from survey.wall_properties import validated_wall
+from survey.wall_sides import wall_sides
 from tests.test_capture_adapter import qt_app, window
 from tests.test_rectangle_design import editor
 from tests.test_wall_thickness import state, rectangle, BOUNDS
 from tests.test_wall_workflow import select_all
 from tests.test_plan_annotations import aperture
 from qt_ui.qt_wall_properties import WallPropertiesDialog, validate_survey_layout
+from qt_ui.qt_wall_sides import WallSidesDialog
 from unittest.mock import patch
 
 
@@ -107,6 +109,27 @@ def test_keep_does_not_silently_change_reference_side_or_reference_profile(qt_ap
         assert changed.usable_areas == pytest.approx([(170 if mode == 'axis' else 200)**2])
         with pytest.raises(ValueError, match='wall_reference_mode'):
             plan_wall_layout(changed.state, range(4), (), 30, BOUNDS)
+
+
+@pytest.mark.parametrize('reference', ['face', 'axis', None])
+def test_thickness_dialog_only_offers_direction_when_profile_can_change(editor, reference):
+    owner, drawing = editor
+    profile = dict(width=10, side=0 if reference == 'axis' else 1)
+    if reference:
+        profile['reference'] = reference
+    drawing.store([dict(x1=120,y1=200,x2=480,y2=200,color='#263238',wall=profile)])
+    original = drawing.snapshot()
+    dialog = WallSidesDialog(owner, original, wall_sides(original, [0]))
+    assert dialog.direction.isHidden() == (reference == 'axis')
+    assert dialog.direction.isEnabled() == (reference is None)
+    if reference == 'face':
+        assert dialog.direction.toolTip() == owner.tr('wall_sides_existing_references')
+    if reference is None:
+        dialog.direction.setCurrentIndex(dialog.direction.findData(-1))
+    dialog.spins[0].setValue(15 / owner.get_px_per_meter())
+    assert dialog.candidate is not None
+    assert dialog.result.state['segments'][0]['wall'] == dict(profile, width=15, side=profile['side'] if reference else -1)
+    dialog.deleteLater()
 
 
 @pytest.mark.parametrize('wall', [dict(width=20,side=0),dict(width=20,side=1,reference='axis'),dict(width=20,side=0,reference='face'),dict(width=20,side=1,reference='unknown')])

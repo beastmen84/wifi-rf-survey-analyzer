@@ -7,6 +7,12 @@ The project uses semantic public release tags such as `v0.9.0-beta.1`,
 
 ## Unreleased
 
+- Placing or moving a room between open walls checks the clear width after
+  aligning to a wall face. Thickness review also checks the resulting fit.
+- Straight and curved edges compete by snap distance. Exact-length lines keep
+  their useful length and discard guides for anchors moved by compensation.
+- The thickness review locks the direction of existing converted wall profiles.
+
 ## v1.5.2 - 2026-11-18
 
 - Move selection can transfer elements to hidden, unlocked layers. The target

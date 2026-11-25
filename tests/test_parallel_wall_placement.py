@@ -11,6 +11,7 @@ from qt_ui.qt_wall_sides import WallSidesDialog, edit_wall_sides
 from survey.plan_faces import RegionPicker
 from survey.plan_geometry import rotate_degrees, translate_segments
 from survey.plan_labels import transform_labels
+from survey.wall_layout import WallLayoutError
 from survey.wall_sides import stage_structure, apply_side_widths
 from tests.test_blank_plan import create_survey
 from tests.test_capture_adapter import window, qt_app
@@ -25,6 +26,74 @@ def neighbors(left_width=20, right_width=20):
              for width,x in ((left_width,100),(right_width,500))
              for s in rectangle(x,100,200,600)]
     return state(lines)
+
+
+def open_supports():
+    return state([dict(x1=x,y1=100,x2=x,y2=500,color='#263238',wall=dict(width=20,side=side))
+                  for x,side in ((300,-1),(500,1))])
+
+
+@pytest.mark.parametrize('angle', [0, 35, 90])
+@pytest.mark.parametrize('width', [160, 170])
+def test_open_supports_accept_exact_fit_and_block_an_unmatched_far_face(qt_app, angle, width):
+    original = open_supports()
+    pivot = (400, 350)
+    original['segments'] = rotate_degrees(original['segments'], angle, pivot)
+    new = rotate_degrees(rectangle(300,200,width,200), angle, pivot)
+    before = deepcopy(original)
+    if width == 170:
+        with pytest.raises(WallLayoutError, match='wall_room_collision'):
+            stage_structure(original, new)
+    else:
+        staged, sides, anchor = stage_structure(original, new)
+        values = {s.index: s.shape.get('wall', {}).get('width', 0) for s in sides}
+        result = apply_side_widths(staged, sides, values, BOUNDS, anchor=anchor, fixed_state=original)
+        rooms = RegionPicker(result.state['segments'], []).records
+        assert [room.area for _, room in rooms] == pytest.approx([32000])
+        assert len([s for s in sides if s.shared]) == 2
+    assert original == before
+
+
+def test_revising_a_support_cannot_shift_room_into_an_open_wall(qt_app):
+    original = open_supports()
+    staged, sides, anchor = stage_structure(original, rectangle(300,200,150,200))
+    values = {s.index: s.shape.get('wall', {}).get('width', 0) for s in sides}
+    support, = (side.index for side in sides if side.shared)
+    values[support] = 25
+    result = apply_side_widths(staged, sides, values, BOUNDS, anchor=anchor, fixed_state=original)
+    rooms = RegionPicker(result.state['segments'], []).records
+    assert rooms[0][0].boundingRect() == QRectF(325,200,150,200)
+    before = deepcopy(staged)
+    values[support] = 35
+    with pytest.raises(WallLayoutError, match='wall_room_collision'):
+        apply_side_widths(staged, sides, values, BOUNDS, anchor=anchor, fixed_state=original)
+    assert staged == before
+
+
+def test_oversize_room_cannot_be_drawn_or_moved_between_open_walls(editor, qt_app):
+    owner, drawing = editor
+    create_survey(owner, width=36, height=24)
+    owner.plan_tools.set_open(True)
+    moving = rectangle(1000,200,170,200)
+    drawing.store(open_supports()['segments'] + moving)
+    before, history = deepcopy(drawing.snapshot()), len(drawing.undo_stack)
+    assert not drawing.commit(QRectF(300,200,170,200))
+    assert owner.status.currentMessage() == owner.tr('wall_fixed_fit')
+    owner.plan_tools.select_tool('select')
+    drawing.view.centerOn(1050, 350)
+    qt_app.processEvents()
+
+    def at(x, y):
+        return drawing.view.mapFromScene(QPointF(x, y))
+
+    QTest.mouseClick(drawing.view.viewport(), Qt.MouseButton.RightButton, pos=at(1020,350))
+    selection = drawing.selection
+    assert selection.begin_move()
+    pointer = selection.move_anchor - QPointF(698, 0)
+    selection.update_move(QPointF(drawing.view.mapFromScene(pointer)), bypass=True)
+    assert selection.move_wall_invalid
+    assert not selection.apply_transformed(translate_segments(moving, -700, 0), [])
+    assert drawing.snapshot() == before and len(drawing.undo_stack) == history
 
 
 def assert_neighbors_fixed(before, after):

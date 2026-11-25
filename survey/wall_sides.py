@@ -3,12 +3,14 @@ from copy import deepcopy
 from dataclasses import dataclass
 import math
 
+from PySide6.QtGui import QTransform
+
 from survey.plan_curve_geometry import normalize_plan
 from survey.wall_conversion import reference_regions
 from survey.wall_editing import relation
-from survey.wall_layout import plan_wall_layout, room_side, WallLayout, same_room, solve_moves
-from survey.wall_geometry import validate_wall_bounds
-from survey.wall_geometry import normal
+from survey.wall_layout import (plan_wall_layout, room_side, WallLayout, WallLayoutError,
+                                same_room, solve_moves, wall_intrusion_grows)
+from survey.wall_geometry import normal, solid, validate_wall_bounds
 from survey.plan_faces import RegionPicker
 from survey.plan_geometry import translate_segments
 from survey.plan_curves import transform_curves
@@ -81,6 +83,13 @@ def place_at_wall_faces(state, new_lines, new_curves):
     if not constraints:
         return new_lines, new_curves
     dx,dy = solve_moves(1, (), 0, supports=constraints)[0]
+    if dx or dy:
+        moved_path = QTransform.fromTranslate(dx, dy).map(path)
+        for shape in [*(state['segments'] or []), *state['curves']]:
+            if shape.get('wall'):
+                body = solid(shape)
+                if wall_intrusion_grows(path, moved_path, body, body):
+                    raise WallLayoutError('wall_room_collision')
     return translate_segments(new_lines,dx,dy), transform_curves(new_curves,dx=dx,dy=dy)
 
 

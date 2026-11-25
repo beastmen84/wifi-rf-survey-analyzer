@@ -23,6 +23,32 @@ def kinds(result):
     return {guide.kind for guide in result.guides}
 
 
+@pytest.mark.parametrize("pointer,axis", [((201, 100), "x"), ((188, 88), "curve")])
+def test_straight_and_curved_edges_compete_by_distance(pointer, axis):
+    curve = dict(kind="circle", cx=160, cy=108, radius=32, phase=0, color="#123456")
+    snapper = PlanSnapper([line(200, 40, 200, 240)], [curve])
+    free = snapper.snap(*pointer, 0, 0, BOUNDS, 12)
+    drag = snapper.snap_drag(*pointer, (100, 50), BOUNDS, 12)
+    constrained = snapper.snap_line(*pointer, (100, pointer[1]), True, BOUNDS, 12)
+    for result in (free, drag, constrained):
+        assert kinds(result) == {"edge"} and result.guides[0].axis == axis
+    assert (drag.x, drag.y) == pytest.approx((free.x, free.y))
+    expected_x = 200 if axis == "x" else 160 + math.sqrt(32 ** 2 - 20 ** 2)
+    assert (constrained.x, constrained.y) == pytest.approx((expected_x, pointer[1]))
+
+
+@pytest.mark.parametrize("pointer,axis", [(187, "curve"), (193, "line")])
+def test_oblique_placement_uses_nearest_edge_without_rotating_geometry(pointer, axis):
+    curve = dict(kind="circle", cx=160, cy=108, radius=32, phase=0, color="#123456")
+    snapper = PlanSnapper([line(186, 40, 216, 220)], [curve])
+    free = snapper.snap(pointer, 88, 0, 0, BOUNDS, 12)
+    constrained = snapper.snap_line(pointer, 88, (100, 88), True, BOUNDS, 12)
+    angled = snapper.snap_geometry([line(pointer, 88, 290, 280)], BOUNDS, 12)
+    for result in (free, constrained, angled):
+        assert kinds(result) == {"edge"} and result.guides[0].axis == axis
+    assert (pointer + angled.x, 88 + angled.y) == pytest.approx((free.x, free.y))
+
+
 @pytest.mark.parametrize("origin,pointer,expected", [
     ((300, 100), (500, 204), (500, 200)),
     ((300, 200), (500, 96), (500, 100)),

@@ -13,7 +13,7 @@ from survey.plan_curves import curve_info, point_at, transform_curves, curve_bou
 from survey.plan_geometry import translate_segments
 from survey.plan_labels import transform_labels
 from survey.plan_annotations import transform_annotations, supported, annotation_points, follow_hosts
-from survey.wall_geometry import normal, wall_solids, validate_wall_bounds, path_area
+from survey.wall_geometry import normal, solid, wall_solids, validate_wall_bounds, path_area
 
 EPS = 1e-5
 MAX_ROOMS = 200
@@ -61,6 +61,14 @@ def same_room(a, b):
         return False
     tolerance = max(EPS, max(path_area(a), path_area(b))*1e-9)
     return path_area(a.subtracted(b)) <= tolerance and path_area(b.subtracted(a)) <= tolerance
+
+
+def wall_intrusion_grows(before_room, after_room, before_wall, after_wall):
+    """Allow a contact at the face and tolerate an existing intrusion."""
+    if not after_room.boundingRect().intersects(after_wall.boundingRect()):
+        return False
+    after_area = path_area(after_room.intersected(after_wall))
+    return after_area > EPS and after_area > path_area(before_room.intersected(before_wall)) + EPS
 
 
 def solve_moves(count, constraints, anchor, *, supports=(), fixed=()):
@@ -281,6 +289,7 @@ def plan_wall_layout(state, selected_lines, selected_curves, width, bounds, *, o
     output_lines, output_curves = [], []
     host_moves = []
     closed_lines, closed_curves = [], []
+    open_walls = []
     for i, shape in enumerate(shapes):
         own = owners[i]
         w = requested.get(i, shape.get("wall", {}).get("width", 0))
@@ -313,6 +322,8 @@ def plan_wall_layout(state, selected_lines, selected_curves, width, bounds, *, o
                 output_lines.append(reference)
             if own:
                 (closed_curves if "kind" in shape else closed_lines).append(item)
+            elif fixed_state is not None and item.get('wall'):
+                open_walls.append((shape, item))
     output_lines, output_curves = normalize_plan(output_lines, output_curves)
     extent = bounds.adjusted(-EPS,-EPS,EPS,EPS)
     if any(not extent.contains(QPointF(line['x'+s],line['y'+s])) for line in output_lines for s in ('1','2')):
@@ -329,6 +340,14 @@ def plan_wall_layout(state, selected_lines, selected_curves, width, bounds, *, o
             interior = path.subtracted(display_margin.createStroke(path))
             if body.boundingRect().intersects(path.boundingRect()) and path_area(body.intersected(interior)) > EPS:
                 raise WallLayoutError("wall_room_collision", (room_index,))
+    moving_rooms = [(index, rooms[index][0], moved_paths[index])
+                    for index, move in enumerate(moves) if move != (0, 0)]
+    if moving_rooms:
+        for before, after in open_walls:
+            old_body, new_body = solid(before), solid(after)
+            for index, old_room, new_room in moving_rooms:
+                if wall_intrusion_grows(old_room, new_room, old_body, new_body):
+                    raise WallLayoutError('wall_room_collision', (index,))
     result = deepcopy(state)
     result.update(segments=output_lines, curves=output_curves)
     result["annotations"] = []
