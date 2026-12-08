@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app_core.constants import WIFI_SCAN_ATTEMPTS
 from app_core.logging import log_event, log_exception
 from qt_ui.scaling import widget_px
 from qt_ui.qt_survey_setup import SurveySetupDialog
@@ -25,6 +26,8 @@ from wifi.scanner import scan_wifi, WifiScanError, WifiScanCancelled
 
 
 class PointCaptureMixin:
+    wifi_scan_profile: str
+
     def create_point_from_floorplan(self, x, y):
         if self.session is None:
             self.new_survey()
@@ -64,7 +67,7 @@ class PointCaptureMixin:
         self.capture_error = None
         self.capture_scope_validated = False
         self.capture_cancel_requested = False
-        self.capture_dialog = GuidedCaptureDialog(self, int(x), int(y), adapter)
+        self.capture_dialog = GuidedCaptureDialog(self, int(x), int(y), adapter, scan_profile=self.wifi_scan_profile)
         self.capture_dialog.start_requested.connect(self.start_prepared_wifi_scan)
         self.capture_dialog.save_requested.connect(self.accept_wifi_capture)
         self.capture_dialog.retry_requested.connect(self.retry_wifi_capture)
@@ -73,7 +76,8 @@ class PointCaptureMixin:
         self.capture_dialog.begin_preparation()
 
     def start_prepared_wifi_scan(self):
-        if self.scan_thread is not None or self.capture_cancel_requested or not self.pending_scan_point:
+        dialog = self.capture_dialog
+        if dialog is None or self.scan_thread is not None or self.capture_cancel_requested or not self.pending_scan_point:
             return
         x, y = self.pending_scan_point
         adapter = self.session.capture_adapter()
@@ -83,13 +87,13 @@ class PointCaptureMixin:
         log_event(f"qt point scan start x={int(x)} y={int(y)}", logger_name="main")
 
         thread = QThread(self)
-        worker = WifiScanWorker("auto", adapter_id=adapter["id"])
+        worker = WifiScanWorker("auto", adapter_id=adapter["id"], attempts=dialog.scan_attempts)
         worker.moveToThread(thread)
         thread.started.connect(worker.run)
         worker.finished.connect(self.finish_wifi_scan)
         worker.finished.connect(thread.quit)
         worker.finished.connect(worker.deleteLater)
-        worker.progress.connect(self.capture_dialog.update_progress)
+        worker.progress.connect(dialog.update_progress)
         worker.failed.connect(self.fail_wifi_scan)
         worker.failed.connect(thread.quit)
         worker.failed.connect(worker.deleteLater)
@@ -314,10 +318,11 @@ class WifiScanWorker(QObject):
     progress = Signal(object)
     cancelled = Signal()
 
-    def __init__(self, backend="auto", adapter_id=None):
+    def __init__(self, backend="auto", adapter_id=None, *, attempts=WIFI_SCAN_ATTEMPTS):
         super().__init__()
         self.backend = backend
         self.adapter_id = adapter_id
+        self.attempts = attempts
         self.cancel_event = Event()
 
     def cancel(self):
@@ -327,7 +332,7 @@ class WifiScanWorker(QObject):
     def run(self):
         try:
             networks, backend_used = scan_wifi(self.backend, show_errors=False, adapter_id=self.adapter_id,
-                progress=self.progress.emit, cancel_event=self.cancel_event)
+                progress=self.progress.emit, cancel_event=self.cancel_event, attempts=self.attempts)
             if self.cancel_event.is_set():
                 raise WifiScanCancelled()
         except WifiScanCancelled:

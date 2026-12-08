@@ -10,7 +10,7 @@ from collections import Counter
 from statistics import median
 
 from app_core.logging import log_event, log_exception
-from app_core.constants import SCAN_DETAIL_FIELDNAMES, WIFI_SCAN_ATTEMPTS, WIFI_SCAN_DELAY_SECONDS
+from app_core.constants import SCAN_DETAIL_FIELDNAMES, WIFI_SCAN_ATTEMPTS, WIFI_SCAN_DELAY_SECONDS, WIFI_SCAN_PROFILES
 from wifi.signal import dbm_to_percent, percent_to_dbm
 from wifi.band import get_row_band, infer_band_from_channel, infer_band_from_frequency_mhz, normalize_band, normalize_frequency_mhz
 from wifi.evidence import PROVENANCE_FIELDS, integer, observation_key, ssid_text, valid_signal, fresh_observation
@@ -90,22 +90,25 @@ def decode_netsh_output(output):
         return output.decode("oem" if sys.platform.startswith("win") else "cp850", errors="replace")
 
 
-def scan_wifi(backend="auto", show_errors=True, adapter_id=None, progress=None, cancel_event=None):
+def scan_wifi(backend="auto", show_errors=True, adapter_id=None, progress=None, cancel_event=None, *,
+              attempts=WIFI_SCAN_ATTEMPTS):
     check_scan_cancelled(cancel_event)
     # A pinned receiver requires a native scan. Netsh cannot prove that the
     # snapshot came from the requested GUID, so it must never be a fallback.
     if adapter_id:
         if backend == "netsh":
             raise WifiScanError("capture_adapter_native_required")
-        return scan_wifi_lswifi(show_errors=show_errors, adapter_id=adapter_id, progress=progress, cancel_event=cancel_event), "lswifi"
+        return scan_wifi_lswifi(show_errors=show_errors, adapter_id=adapter_id, progress=progress,
+                               cancel_event=cancel_event, attempts=attempts), "lswifi"
     if backend == "lswifi":
-        return scan_wifi_lswifi(show_errors=show_errors, progress=progress, cancel_event=cancel_event), "lswifi"
+        return scan_wifi_lswifi(show_errors=show_errors, progress=progress, cancel_event=cancel_event,
+                               attempts=attempts), "lswifi"
 
     if backend == "netsh":
         return scan_wifi_netsh(show_errors=show_errors), "netsh"
 
     try:
-        networks = scan_wifi_lswifi(show_errors=False, progress=progress, cancel_event=cancel_event)
+        networks = scan_wifi_lswifi(show_errors=False, progress=progress, cancel_event=cancel_event, attempts=attempts)
         return networks, "lswifi"
     except WifiScanError:
         check_scan_cancelled(cancel_event)
@@ -272,10 +275,12 @@ def scan_wifi_netsh(show_errors=True):
         raise WifiScanError("wifi_scan_failed") from e
 
 
-def scan_wifi_lswifi(show_errors=True, adapter_id=None, progress=None, cancel_event=None):
+def scan_wifi_lswifi(show_errors=True, adapter_id=None, progress=None, cancel_event=None, *, attempts=WIFI_SCAN_ATTEMPTS):
+    if type(attempts) is not int or attempts not in WIFI_SCAN_PROFILES.values():
+        raise ValueError("Unsupported Wi-Fi scan count")
     pinned_receiver = bool(adapter_id)
     try:
-        log_event("scan_wifi_lswifi start", logger_name="wifi_scanner")
+        log_event(f"scan_wifi_lswifi start attempts={attempts}", logger_name="wifi_scanner")
         from lswifi import wlanapi as lswifi_wlanapi
 
         scans = []
@@ -297,10 +302,10 @@ def scan_wifi_lswifi(show_errors=True, adapter_id=None, progress=None, cancel_ev
             interface = ranked[0]
         adapter_id = str(interface.guid)
         outcomes, successful_reads, cached_rows, invalid_rows = [], 0, 0, 0
-        for attempt in range(WIFI_SCAN_ATTEMPTS):
+        for attempt in range(attempts):
             check_scan_cancelled(cancel_event)
             if progress:
-                progress(dict(stage="scanning", attempt=attempt + 1, total=WIFI_SCAN_ATTEMPTS,
+                progress(dict(stage="scanning", attempt=attempt + 1, total=attempts,
                               completed=attempt, successful_reads=successful_reads,
                               fresh_samples=len({observation_key(row) for row in scans}), cached_excluded=cached_rows))
             outcome = scan_and_wait(lswifi_wlanapi, interface)
@@ -331,10 +336,10 @@ def scan_wifi_lswifi(show_errors=True, adapter_id=None, progress=None, cancel_ev
                     else:
                         cached_rows += 1
             if progress:
-                progress(dict(stage="scanning", attempt=attempt + 1, total=WIFI_SCAN_ATTEMPTS,
+                progress(dict(stage="scanning", attempt=attempt + 1, total=attempts,
                               completed=attempt + 1, successful_reads=successful_reads,
                               fresh_samples=len({observation_key(row) for row in scans}), cached_excluded=cached_rows))
-            if attempt < WIFI_SCAN_ATTEMPTS - 1:
+            if attempt < attempts - 1:
                 if cancel_event is not None:
                     cancel_event.wait(WIFI_SCAN_DELAY_SECONDS)
                 else:
@@ -345,14 +350,14 @@ def scan_wifi_lswifi(show_errors=True, adapter_id=None, progress=None, cancel_ev
         if invalid_rows:
             for sample in scans:
                 sample["capture_quality"] = "incomplete"
-        networks = merge_wifi_scans(scans, WIFI_SCAN_ATTEMPTS)
+        networks = merge_wifi_scans(scans, attempts)
         log_event(
             f"scan_wifi_lswifi done networks={len(networks)} fresh_samples={len(scans)} cached_excluded={cached_rows}",
             logger_name="wifi_scanner",
         )
-        return ScanBatch(networks, {"status": "complete" if successful_reads == WIFI_SCAN_ATTEMPTS else "partial",
+        return ScanBatch(networks, {"status": "complete" if successful_reads == attempts else "partial",
             "backend": "lswifi", "adapter_id": adapter_id, "freshness": "fresh",
-            "expected_attempts": WIFI_SCAN_ATTEMPTS, "attempts": outcomes, "successful_reads": successful_reads, "cached_excluded": cached_rows,
+            "expected_attempts": attempts, "attempts": outcomes, "successful_reads": successful_reads, "cached_excluded": cached_rows,
             "invalid_records": invalid_rows})
 
     except WifiScanCancelled:

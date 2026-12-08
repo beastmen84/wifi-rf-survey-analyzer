@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QScrollArea, QStackedWidget, QVBoxLayout, QWidget,
 )
 
+from app_core.constants import DEFAULT_WIFI_SCAN_PROFILE, WIFI_SCAN_PROFILES
 from qt_ui.qt_theme import QT_THEMES
 from qt_ui.scaling import widget_px
 from survey.measurement_presentation import measurement_cards
@@ -20,9 +21,10 @@ class GuidedCaptureDialog(QDialog):
     retry_requested = Signal()
     discard_requested = Signal()
 
-    def __init__(self, app, x, y, adapter=None, *, read_only=False):
+    def __init__(self, app, x, y, adapter=None, *, read_only=False, scan_profile=DEFAULT_WIFI_SCAN_PROFILE):
         super().__init__(app)
         self.app, self.read_only = app, read_only
+        self.scan_attempts = WIFI_SCAN_PROFILES[scan_profile]
         self.phase = "review" if read_only else "prepare"
         self.remaining = PREPARATION_SECONDS
         self.setObjectName("guidedCapture")
@@ -43,7 +45,11 @@ class GuidedCaptureDialog(QDialog):
         self.heading = QLabel(self.text("position", x=x, y=y))
         self.heading.setObjectName("captureHeading")
         outer.addWidget(self.heading)
-        receiver = QLabel(adapter_name(adapter or {}))
+        capture_context = adapter_name(adapter or {})
+        if not read_only:
+            profile_label = app.tr(f"wifi_scan_profile_{scan_profile}", count=self.scan_attempts)
+            capture_context = f"{capture_context}\n{profile_label}" if capture_context else profile_label
+        receiver = QLabel(capture_context)
         receiver.setTextFormat(Qt.TextFormat.PlainText)
         receiver.setObjectName("captureMuted")
         receiver.setWordWrap(True)

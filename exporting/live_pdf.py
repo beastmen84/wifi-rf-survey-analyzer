@@ -34,7 +34,6 @@ from maps.heatmap import (
     get_scan_confidence_values,
     get_survey_bounds_alpha,
     interpolate_signal_grid,
-    smooth_heatmap_grid,
 )
 from maps.rendering import (
     get_channel_band_prefix,
@@ -200,7 +199,7 @@ def build_live_pdf_signal_figure(
     raw_rows = len(rows)
     rows = collapse_heatmap_points(rows, aggregation=config.aggregation)
 
-    if len(rows) < 3:
+    if rows.empty:
         raise_insufficient_data(tr, config.band, language)
 
     x = rows["x"].values
@@ -216,8 +215,10 @@ def build_live_pdf_signal_figure(
         grid_y,
         method=config.interpolation,
         confidence=confidence,
+        max_distance_px=config.max_distance_px,
+        smoothing_sigma=config.smoothing_sigma,
     )
-    grid_z = smooth_heatmap_grid(grid_z, sigma=config.smoothing_sigma)
+    surface_available = np.isfinite(grid_z).any()
     grid_z = apply_distance_mask(grid_z, grid_x, grid_y, x, y, config.max_distance_px)
     bounds_alpha = get_live_pdf_bounds_alpha(
         config,
@@ -278,7 +279,10 @@ def build_live_pdf_signal_figure(
             (tr("interpolation"), tr(f"interpolation_{config.interpolation}")),
         ],
     )
-    add_live_pdf_colorbar(fig, side_ax, layer, tr("export_signal_colorbar"))
+    if surface_available:
+        add_live_pdf_colorbar(fig, side_ax, layer, tr("export_signal_colorbar"))
+    else:
+        add_live_pdf_points_only_note(side_ax, tr)
     return fig
 
 
@@ -305,39 +309,43 @@ def build_live_pdf_interference_figure(
         ap_group_roles=config.ap_group_roles,
         ap_group_channel_overrides=config.ap_group_channel_overrides,
     )
-    if len(risk_df) < 3:
+    if risk_df.empty:
         raise_insufficient_data(tr, config.band, language)
 
     x = risk_df["x"].values
     y = risk_df["y"].values
     risk = risk_df["risk"].values
-    confidence = get_scan_confidence_values(risk_df)
+    known = np.isfinite(risk)
+    data_x, data_y = x[known], y[known]
+    confidence = get_scan_confidence_values(risk_df[known])
     grid_x, grid_y = build_grid(bg_image)
     grid_z = interpolate_signal_grid(
-        x,
-        y,
-        risk,
+        data_x,
+        data_y,
+        risk[known],
         grid_x,
         grid_y,
         method=config.interpolation,
         confidence=confidence,
+        max_distance_px=config.max_distance_px,
+        smoothing_sigma=config.smoothing_sigma,
     )
-    grid_z = smooth_heatmap_grid(grid_z, sigma=config.smoothing_sigma)
-    grid_z = apply_distance_mask(grid_z, grid_x, grid_y, x, y, config.max_distance_px)
+    surface_available = np.isfinite(grid_z).any()
+    grid_z = apply_distance_mask(grid_z, grid_x, grid_y, data_x, data_y, config.max_distance_px)
     bounds_alpha = get_live_pdf_bounds_alpha(
         config,
         grid_x,
         grid_y,
-        x,
-        y,
+        data_x,
+        data_y,
         boundary_mask_image=boundary_mask_image,
     )
     grid_z = apply_live_pdf_bounds_mask(grid_z, bounds_alpha)
     distance_alpha = get_distance_alpha(
         grid_x,
         grid_y,
-        x,
-        y,
+        data_x,
+        data_y,
         config.max_distance_px,
         point_confidence=confidence,
     )
@@ -356,11 +364,11 @@ def build_live_pdf_interference_figure(
         interpolation="bilinear",
         zorder=2,
     )
-    point_sizes = np.clip(LIVE_PDF_POINT_SIZE + (risk * 0.85), LIVE_PDF_POINT_SIZE, 185)
+    point_sizes = np.clip(LIVE_PDF_POINT_SIZE + (risk[known] * 0.85), LIVE_PDF_POINT_SIZE, 185)
     ax.scatter(
-        x,
-        y,
-        c=risk,
+        data_x,
+        data_y,
+        c=risk[known],
         s=point_sizes,
         cmap="RdYlGn_r",
         vmin=vmin,
@@ -369,6 +377,9 @@ def build_live_pdf_interference_figure(
         linewidths=0.75,
         zorder=4,
     )
+    if not known.all():
+        ax.scatter(x[~known], y[~known], c="#6b7280", s=LIVE_PDF_POINT_SIZE,
+                   edgecolors="black", linewidths=0.75, zorder=4)
     draw_ap_position_markers(ax, ap_groups, aliases, "")
     annotate_interference_problem_numbers(ax, get_interference_problem_df(risk_df))
     add_live_pdf_side_header(
@@ -384,7 +395,10 @@ def build_live_pdf_interference_figure(
             (tr("interpolation"), tr(f"interpolation_{config.interpolation}")),
         ],
     )
-    add_live_pdf_colorbar(fig, side_ax, layer, tr("interference_colorbar"))
+    if surface_available:
+        add_live_pdf_colorbar(fig, side_ax, layer, tr("interference_colorbar"))
+    else:
+        add_live_pdf_points_only_note(side_ax, tr)
     return fig, risk_df
 
 
@@ -773,6 +787,11 @@ def add_live_pdf_colorbar(fig, side_ax, mappable, label):
     ])
     cbar = fig.colorbar(mappable, cax=cax, orientation="horizontal")
     cbar.ax.tick_params(labelsize=7)
+
+
+def add_live_pdf_points_only_note(side_ax, tr):
+    side_ax.text(0.68, 0.58, tr("live_preview_points_only"), fontsize=7.5, color="#667085",
+                 va="top", wrap=True)
 
 
 def add_live_pdf_swatch_list(side_ax, legend_items, title, y=0.66):

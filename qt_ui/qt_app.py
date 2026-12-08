@@ -46,6 +46,7 @@ from app_core.settings import (
     get_saved_measurement_system,
     get_saved_theme,
     get_saved_ui_scale,
+    get_saved_wifi_scan_profile,
 )
 from app_core.units import MEASUREMENT_SYSTEM_OPTIONS, normalize_measurement_system
 from app_core.constants import HEATMAP_MAX_DISTANCE_PX, HEATMAP_SMOOTHING_SIGMA
@@ -286,6 +287,7 @@ class WifiHeatmapQtApp(
             get_saved_measurement_system(valid_modes=MEASUREMENT_SYSTEM_OPTIONS)
         )
         self.focus_point_zoom_percent = get_saved_focus_point_zoom_percent()
+        self.wifi_scan_profile = get_saved_wifi_scan_profile()
         log_event(
             f"workspace ui scale resolved {format_ui_scale_diagnostics(ui_scale_diagnostics(self.ui_scale_mode))}",
             logger_name="ui",

@@ -312,6 +312,7 @@ class SettingsMenuTests(unittest.TestCase):
                     window.tr("language"),
                     window.tr("measurement_system"),
                     window.tr("go_to_point_zoom"),
+                    window.tr("wifi_scan_profile"),
                 ],
             )
             self.assertEqual(

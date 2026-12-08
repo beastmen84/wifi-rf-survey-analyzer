@@ -2060,7 +2060,7 @@ class HeatmapMathTests(unittest.TestCase):
         self.assertEqual(thresholded[1, 0], -65.0)
         self.assertTrue(np.isnan(thresholded[1, 1]))
 
-    def test_interpolation_falls_back_to_nearest_for_sparse_points(self):
+    def test_interpolation_leaves_sparse_points_to_markers(self):
         grid_x, grid_y = np.meshgrid(np.array([0.0, 10.0]), np.array([0.0, 10.0]), indexing="ij")
 
         grid = interpolate_signal_grid(
@@ -2073,8 +2073,7 @@ class HeatmapMathTests(unittest.TestCase):
         )
 
         self.assertEqual(grid.shape, grid_x.shape)
-        self.assertEqual(grid[0, 0], -50.0)
-        self.assertEqual(grid[1, 1], -70.0)
+        self.assertTrue(np.isnan(grid).all())
 
 
 

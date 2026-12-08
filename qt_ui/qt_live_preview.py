@@ -122,13 +122,7 @@ class LivePreviewMixin:
         if not map_file or not os.path.exists(map_file):
             return False
 
-        point_count = len(self.session.get_point_summaries())
-        map_type = self.current_combo_value(self.live_map_type_combo, "signal")
-        required_points = 1 if map_type in {"channel", "dominant"} else 3
-        if point_count < required_points:
-            return False
-
-        return bool(self.live_ssid_combo.currentText())
+        return bool(self.session.get_point_summaries() and self.live_ssid_combo.currentText())
 
     def build_live_map_config(self):
         groups = self.session.get_ap_groups() if self.session is not None else []
@@ -359,6 +353,8 @@ class LivePreviewMixin:
         log_event("qt live render thread cleaned up", logger_name="main")
 
     def format_live_status(self, payload):
+        if payload.get("surface_available") is False:
+            return self.tr("live_preview_points_only")
         return self.tr("live_preview_updated")
 
     def update_live_legend(self, scale_payload):

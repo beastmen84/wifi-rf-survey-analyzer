@@ -1,5 +1,7 @@
 """Matplotlib drawing helpers shared by static map exports."""
 
+from colorsys import hsv_to_rgb
+
 from matplotlib.lines import Line2D
 from math import isfinite
 
@@ -65,13 +67,18 @@ def get_indexed_color(value, palette=CATEGORICAL_PALETTE):
 def get_channel_color(channel, band):
     try:
         channel_number = int(float(channel))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "#7f8c8d"
 
     sequence = get_channel_sequence_for_band(band)
     if channel_number in sequence:
         index = get_channel_palette_offset(band) + sequence.index(channel_number)
-        return CATEGORICAL_PALETTE[index % len(CATEGORICAL_PALETTE)]
+        if index < len(CATEGORICAL_PALETTE):
+            return CATEGORICAL_PALETTE[index]
+        # Extend the palette for higher channels with evenly spaced hues.
+        hue = (index * 0.618033988749895) % 1
+        rgb = hsv_to_rgb(hue, 0.67, 0.78)
+        return "#" + "".join(f"{round(component * 255):02x}" for component in rgb)
 
     return get_indexed_color(channel_number)
 

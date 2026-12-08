@@ -2,6 +2,10 @@
 
 LANGUAGES = ("en", "it", "fr", "es")
 TEXT = {
+    "wifi_scan_profile": ("Wi-Fi scans per point", "Scansioni Wi-Fi per punto", "Scans Wi-Fi par point", "Escaneos Wi-Fi por punto"),
+    "wifi_scan_profile_fast": ("Fast · {count} scan", "Rapida · {count} scansione", "Rapide · {count} scan", "Rápida · {count} escaneo"),
+    "wifi_scan_profile_normal": ("Normal · {count} scans", "Normale · {count} scansioni", "Normale · {count} scans", "Normal · {count} escaneos"),
+    "wifi_scan_profile_precise": ("Precise · {count} scans", "Precisa · {count} scansioni", "Précise · {count} scans", "Precisa · {count} escaneos"),
     "survey_setup_title": ("New survey", "Nuovo rilievo", "Nouveau relevé", "Nuevo estudio"),
     "survey_setup_create": ("Create survey", "Crea rilievo", "Créer le relevé", "Crear estudio"),
     "survey_setup_hint": ("Choose the units for the plan and the Wi-Fi receiver for this survey.", "Scegli le unità della planimetria e la scheda Wi-Fi per questo rilievo.", "Choisissez les unités du plan et la carte Wi-Fi de ce relevé.", "Elige las unidades del plano y el adaptador Wi-Fi de este estudio."),

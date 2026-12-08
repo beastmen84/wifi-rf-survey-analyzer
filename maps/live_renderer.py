@@ -1,6 +1,7 @@
 """Background renderer for interactive live map previews."""
 
 import copy
+from hashlib import blake2b
 from io import BytesIO
 from threading import Lock
 
@@ -26,9 +27,9 @@ from maps.heatmap import (
     get_scan_confidence_values,
     get_survey_bounds_alpha,
     interpolate_signal_grid,
-    smooth_heatmap_grid,
 )
 from wifi.band import get_row_band
+from wifi.evidence import PROVENANCE_FIELDS
 
 
 _grid_cache = {}
@@ -45,8 +46,10 @@ def render_live_continuous_map(
     point_tooltip_builder,
     color_scale_limits,
     boundary_mask_image=None,
+    *,
+    aliases=None,
 ):
-    cache_key = build_result_cache_key(df, config, bg_image, translations, boundary_mask_image)
+    cache_key = build_result_cache_key(df, config, bg_image, translations, boundary_mask_image, aliases=aliases)
     with _cache_lock:
         cached = _result_cache.get(cache_key)
         if cached is not None:
@@ -106,7 +109,7 @@ def build_signal_payload(
         rows = rows.merge(point_context, on=["timestamp", "x", "y"], how="left")
     rows["ssid"] = config.ssid
 
-    if len(rows) < 3:
+    if rows.empty:
         return None
 
     x = rows["x"].values
@@ -122,9 +125,11 @@ def build_signal_payload(
         grid_x,
         grid_y,
         method=config.interpolation,
-        confidence=confidence
+        confidence=confidence,
+        max_distance_px=config.max_distance_px,
+        smoothing_sigma=config.smoothing_sigma,
     )
-    grid_z = smooth_heatmap_grid(grid_z, sigma=config.smoothing_sigma)
+    surface_available = bool(np.isfinite(grid_z).any())
     grid_z = apply_distance_mask(grid_z, grid_x, grid_y, x, y, max_distance_px=config.max_distance_px)
     bounds_alpha = get_continuous_bounds_alpha(
         config,
@@ -177,7 +182,9 @@ def build_signal_payload(
         }
         for _index, row in rows.iterrows()
     ]
-    return {"fig": fig, "point_infos": point_infos, "scale_payload": scale_payload}
+    return {"fig": fig, "point_infos": point_infos,
+            "scale_payload": scale_payload if surface_available else None,
+            "surface_available": surface_available}
 
 
 def build_signal_point_context(rows, aggregation):
@@ -248,13 +255,14 @@ def build_interference_payload(
         ap_group_roles=config.ap_group_roles,
         ap_group_channel_overrides=config.ap_group_channel_overrides,
     )
-    if len(risk_df) < 3:
+    if risk_df.empty:
         return None
 
-    x = risk_df["x"].values
-    y = risk_df["y"].values
-    risk = risk_df["risk"].values
-    confidence = get_scan_confidence_values(risk_df)
+    known = risk_df[np.isfinite(risk_df["risk"])]
+    x = known["x"].values
+    y = known["y"].values
+    risk = known["risk"].values
+    confidence = get_scan_confidence_values(known)
     width, height = bg_image.size
     grid_x, grid_y = get_grid(width, height)
     grid_z = interpolate_signal_grid(
@@ -264,9 +272,11 @@ def build_interference_payload(
         grid_x,
         grid_y,
         method=config.interpolation,
-        confidence=confidence
+        confidence=confidence,
+        max_distance_px=config.max_distance_px,
+        smoothing_sigma=config.smoothing_sigma,
     )
-    grid_z = smooth_heatmap_grid(grid_z, sigma=config.smoothing_sigma)
+    surface_available = bool(np.isfinite(grid_z).any())
     grid_z = apply_distance_mask(grid_z, grid_x, grid_y, x, y, max_distance_px=config.max_distance_px)
     bounds_alpha = get_continuous_bounds_alpha(
         config,
@@ -316,7 +326,9 @@ def build_interference_payload(
         }
         for _index, row in risk_df.iterrows()
     ]
-    return {"fig": fig, "point_infos": point_infos, "scale_payload": scale_payload}
+    return {"fig": fig, "point_infos": point_infos,
+            "scale_payload": scale_payload if surface_available else None,
+            "surface_available": surface_available}
 
 
 def create_base_figure(bg_image):
@@ -376,15 +388,17 @@ def fig_payload_to_image_payload(payload):
         "image": Image.open(buffer).convert("RGB"),
         "point_infos": payload["point_infos"],
         "scale_payload": payload["scale_payload"],
+        "surface_available": payload["surface_available"],
     }
 
 
-def build_result_cache_key(df, config, bg_image, translations, boundary_mask_image=None):
+def build_result_cache_key(df, config, bg_image, translations, boundary_mask_image=None, *, aliases=None):
     return (
         bg_image.size,
         image_fingerprint(bg_image),
         bg_image.info.get("plan_drawing_fingerprint"),
         tuple(sorted(translations.items())),
+        tuple(sorted((aliases or {}).items())),
         len(df),
         tuple(df.columns),
         stable_dataframe_fingerprint(df),
@@ -402,14 +416,13 @@ def build_result_cache_key(df, config, bg_image, translations, boundary_mask_ima
         config.usable_only,
         config.survey_bounds,
         boundary_mask_fingerprint(boundary_mask_image),
-        round(float(config.smoothing_sigma), 4),
-        int(config.max_distance_px),
+        config.smoothing_sigma,
+        config.max_distance_px,
     )
 
 
 def image_fingerprint(image):
-    thumbnail = image.resize((16, 16), Image.Resampling.BILINEAR)
-    return hash(thumbnail.tobytes())
+    return image.mode, blake2b(image.tobytes(), digest_size=16).digest()
 
 
 def stable_dataframe_fingerprint(df):
@@ -429,11 +442,13 @@ def stable_dataframe_fingerprint(df):
             "channel_width_mhz",
             "band",
             "frequency_mhz",
+            "radio",
             "samples_seen",
             "samples_total",
             "scan_confidence",
             "is_connected",
             "is_relevant",
+            *PROVENANCE_FIELDS,
         )
         if column in df.columns
     ]
@@ -441,7 +456,7 @@ def stable_dataframe_fingerprint(df):
         return len(df)
 
     hashes = pd.util.hash_pandas_object(df[columns].astype(str), index=False)
-    return int(hashes.sum())
+    return blake2b(hashes.to_numpy().tobytes(), digest_size=16).digest()
 
 
 def trim_result_cache():
@@ -455,6 +470,7 @@ def clone_cached_result(result):
         "image": result["image"].copy(),
         "point_infos": copy.deepcopy(result["point_infos"]),
         "scale_payload": copy.deepcopy(result["scale_payload"]),
+        "surface_available": result.get("surface_available", True),
     }
 
 

@@ -3,7 +3,7 @@
 import pandas as pd
 import numpy as np
 from scipy.ndimage import distance_transform_edt, gaussian_filter
-from scipy.interpolate import RBFInterpolator, griddata
+from scipy.interpolate import LinearNDInterpolator, RBFInterpolator
 from scipy.spatial import Delaunay, QhullError
 
 from ap.checks import AP_CHANNEL_CHANGE_CLEAN, build_ap_channel_changes
@@ -107,8 +107,12 @@ def get_channel_map_points(
     if rows.empty:
         return rows
 
-    strongest_indexes = rows.groupby(["timestamp", "x", "y"])["signal_dbm"].idxmax()
-    return rows.loc[strongest_indexes].sort_values("timestamp")
+    points = ["timestamp", "x", "y"]
+    strongest = rows.sort_values(
+        ["signal_dbm", "scan_confidence", "band", "channel", "bssid"],
+        ascending=[False, False, True, True, True],
+    ).drop_duplicates(points)
+    return strongest.sort_values(points)
 
 
 def get_dominant_ap_points(df, ssid, band, ap_group_map=None, ap_group_roles=None):
@@ -872,7 +876,7 @@ def normalize_confidence_array(confidence, expected_length):
     if confidence is None:
         return None
 
-    values = np.asarray(confidence, dtype=float)
+    values = np.asarray(confidence, dtype=float).ravel()
     if values.size != expected_length:
         return None
 
@@ -888,47 +892,50 @@ def get_confidence_rbf_smoothing(confidence, point_count, base_smoothing=4.0):
     return base_smoothing + ((1.0 - values) ** 2 * 24.0)
 
 
-def interpolate_signal_grid(x, y, signal, grid_x, grid_y, method="rbf", confidence=None):
+def interpolate_signal_grid(x, y, signal, grid_x, grid_y, method="rbf", confidence=None, *,
+                            max_distance_px=None, smoothing_sigma=0):
+    """Estimate a bounded surface within triangles supported by finite measurements."""
+    grid = np.full(grid_x.shape, np.nan)
     points = np.column_stack([x, y])
+    signal = np.asarray(signal, dtype=float)
+    valid = np.isfinite(signal) & np.isfinite(points).all(axis=1)
+    confidence = normalize_confidence_array(confidence, len(points))
+    points, inverse, counts = np.unique(points[valid], axis=0, return_inverse=True, return_counts=True)
     if len(points) < 3:
-        return interpolate_nearest_grid(x, y, signal, grid_x, grid_y)
-
-    if method == "linear":
-        return interpolate_linear_grid(x, y, signal, grid_x, grid_y)
-
-    grid_points = np.column_stack([grid_x.ravel(), grid_y.ravel()])
+        return grid
+    signal = np.bincount(inverse, weights=signal[valid]) / counts
+    if confidence is not None:
+        confidence = np.bincount(inverse, weights=confidence[valid]) / counts
 
     try:
-        interpolator = RBFInterpolator(
-            points,
-            signal,
-            kernel="thin_plate_spline",
-            smoothing=get_confidence_rbf_smoothing(confidence, len(points))
-        )
-        return interpolator(grid_points).reshape(grid_x.shape)
-    except Exception:
-        return interpolate_linear_grid(x, y, signal, grid_x, grid_y)
+        triangulation = Delaunay(points)
+    except QhullError:
+        return grid
+    kept = (get_local_delaunay_simplices(points, triangulation, max_distance_px)
+            if max_distance_px is not None else np.ones(len(triangulation.simplices), dtype=bool))
+    if not kept.any():
+        return grid
+    inside = triangulated_grid_mask(triangulation, kept, grid_x, grid_y)
+    if not inside.any():
+        return grid
 
-
-def interpolate_linear_grid(x, y, signal, grid_x, grid_y):
-    try:
-        return griddata(
-            points=(x, y),
-            values=signal,
-            xi=(grid_x, grid_y),
-            method="linear"
-        )
-    except Exception:
-        return interpolate_nearest_grid(x, y, signal, grid_x, grid_y)
-
-
-def interpolate_nearest_grid(x, y, signal, grid_x, grid_y):
-    return griddata(
-        points=(x, y),
-        values=signal,
-        xi=(grid_x, grid_y),
-        method="nearest"
-    )
+    vertices = np.unique(triangulation.simplices[kept])
+    samples = signal[vertices]
+    query = np.column_stack([grid_x[inside], grid_y[inside]])
+    values = None
+    if method == "rbf":
+        weights = confidence[vertices] if confidence is not None else None
+        try:
+            values = RBFInterpolator(points[vertices], samples, kernel="thin_plate_spline",
+                                     smoothing=get_confidence_rbf_smoothing(weights, len(vertices)))(query)
+        except (ValueError, np.linalg.LinAlgError):
+            pass
+    if values is None or not np.isfinite(values).all():
+        values = LinearNDInterpolator(triangulation, signal)(query)
+    grid[inside] = np.clip(values, samples.min(), samples.max())
+    if smoothing_sigma > 0:
+        grid = np.where(inside, smooth_heatmap_grid(grid, sigma=smoothing_sigma), np.nan)
+    return np.clip(grid, samples.min(), samples.max())
 
 
 def get_distance_alpha(
@@ -1027,12 +1034,7 @@ def get_survey_bounds_alpha(grid_x, grid_y, point_x, point_y, max_distance_px, m
     if not kept_simplices.any():
         return np.ones(grid_x.shape)
 
-    grid_points = np.column_stack([grid_x.ravel(), grid_y.ravel()])
-    simplex_indexes = triangulation.find_simplex(grid_points).reshape(grid_x.shape)
-    inside_bounds = np.zeros(grid_x.shape, dtype=bool)
-    valid_simplex = simplex_indexes >= 0
-    inside_bounds[valid_simplex] = kept_simplices[simplex_indexes[valid_simplex]]
-
+    inside_bounds = triangulated_grid_mask(triangulation, kept_simplices, grid_x, grid_y)
     margin_px = max(1.0, float(max_distance_px) * margin_ratio)
     outside_distance = distance_transform_edt(
         ~inside_bounds,
@@ -1040,6 +1042,14 @@ def get_survey_bounds_alpha(grid_x, grid_y, point_x, point_y, max_distance_px, m
     )
     alpha = 1.0 - (outside_distance / margin_px)
     return np.clip(alpha, 0, 1)
+
+
+def triangulated_grid_mask(triangulation, kept_simplices, grid_x, grid_y):
+    grid_points = np.column_stack([grid_x.ravel(), grid_y.ravel()])
+    indexes = triangulation.find_simplex(grid_points).reshape(grid_x.shape)
+    inside = indexes >= 0
+    inside[inside] = kept_simplices[indexes[inside]]
+    return inside
 
 
 def get_local_delaunay_simplices(points, triangulation, max_distance_px):

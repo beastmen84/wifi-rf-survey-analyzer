@@ -236,7 +236,7 @@ def test_scan_worker_passes_receiver_and_preserves_capture_metadata(qt_app):
     result = batch()
     with patch("qt_ui.qt_point_workflow.scan_wifi", return_value=(result, "lswifi")) as scan:
         worker.run()
-    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY)
+    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY, attempts=5)
     assert captured == [result] and captured[0] is result
 
 
@@ -249,7 +249,7 @@ def test_workspace_captures_with_pinned_receiver_and_keeps_points_on_failure(win
         window.capture_dialog.primary_action()
         wait_until(qt_app, lambda: window.scan_thread is None)
         window.capture_dialog.primary_action()
-    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY)
+    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY, attempts=5)
     before = deepcopy((window.session.rows, window.session.raw_scan_rows, window.session.metadata))
     with (patch("qt_ui.qt_point_workflow.scan_wifi", side_effect=scanner.WifiScanError("capture_adapter_unavailable")),
           patch.object(QMessageBox, "critical") as error):
@@ -291,7 +291,7 @@ def test_legacy_capture_choice_pins_future_points_without_relabelling_old_data(w
     assert window.session.capture_adapter() == RECEIVER
     assert window.session.rows[:len(previous)] == previous
     assert window.session.rows[-1]["adapter_id"] == RECEIVER["id"]
-    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY)
+    scan.assert_called_once_with("auto", show_errors=False, adapter_id=RECEIVER["id"], progress=ANY, cancel_event=ANY, attempts=5)
 
 
 @pytest.mark.parametrize("language", ["en", "it", "fr", "es"])

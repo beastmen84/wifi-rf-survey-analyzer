@@ -21,14 +21,17 @@ physical APs, review survey quality, and export explainable RF maps.
 
 ## Release Status
 
-- Current source version: `v1.5.2`
-- Release type: stable public source release
+- Current source version: `v1.5.3`
 - Active UI: PySide6
 - Main entry point: `main.py`
 - Current survey format: CSV plus linked `.scan` raw-data sidecar
 - Windows package: generated in a separate release step from the same source
   tag. Public builds use `WiFiRFSurveyAnalyzer-v<version>-win64.zip`.
 - Project license: MPL 2.0 (`MPL-2.0`)
+
+`v1.5.3` adds per-point scan profiles and bounds continuous map estimates to
+nearby measurement triangles. Sparse measurements stay visible as markers.
+Channel maps distinguish supported channels and resolve signal ties consistently.
 
 `v1.5.2` allows transfers to hidden, unlocked layers, gives focused buttons a
 continuous outline and preserves undo history when a selection stays in place.
@@ -496,7 +499,7 @@ from these software checks.
    already has its scale from the sheet dimensions.
 4. Place measurement points on the floor plan, roughly every 2-3 m for
    precise surveys when the space allows.
-5. Hold the device still during the short preparation and five guided scans.
+5. Hold the device still during preparation and the selected number of scans.
 6. On the first capture choose relevant SSIDs before the review appears, then
    save, repeat or discard the measurement using feedback for the chosen scope.
 7. Review acquisition reliability, signal stability and observed coverage
@@ -571,19 +574,24 @@ observations across five attempts. Failed requests and cached observations do
 not become new samples. Saving a point also checks its receiver against the
 survey selection, including raw samples and verified empty captures.
 
-The guided capture displays actual scan progress and keeps results provisional
-until **Save point**. Relevant-network selection and any missing/new-network
+In workspace Settings, choose **Wi-Fi scans per point**. Fast uses one scan,
+Normal uses three and Precise uses five (the default). Fast captures support
+coverage mapping. Stability requires at least three fresh observations per BSSID.
+
+The guided capture displays the active profile and actual scan progress.
+Results stay provisional until **Save point**. Relevant-network selection and any missing/new-network
 choices happen before feedback is shown; Save confirms that reviewed scope
 without opening another selector. Discard is available during collection; the
-current native request completes before the worker releases its resources. Repeating uses a
-new, fixed set of five attempts. An existing point is preserved until its
+current native request completes before the worker releases its resources. Repeating uses the
+same profile for a new set of scans. An existing point is preserved until its
 replacement is saved; the app does not automatically repeat until RSSI improves.
 
 The review and saved-point details separate three questions:
 
 - **Acquisition reliability:** completed attempts, unique fresh observations,
   matching receiver and raw evidence. Missing history stays unverified or
-  limited; completed scans do not imply that every AP was seen five times.
+  limited. Each result records how many scans were requested and how often the
+  AP appeared.
 - **Signal stability:** variation within each strong BSSID/SSID/band candidate,
   requiring at least three verified fresh samples. A range of 12 dB or more is
   flagged. This does not detect device movement or certify receiver calibration.

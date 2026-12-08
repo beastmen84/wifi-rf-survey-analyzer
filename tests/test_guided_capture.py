@@ -1,5 +1,6 @@
 """Guidance must never invent data, conflate weak Wi-Fi with bad capture, or lose points."""
 
+from contextlib import ExitStack
 from copy import deepcopy
 from html import unescape
 from threading import Event
@@ -8,10 +9,11 @@ from unittest.mock import patch
 import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog
+from PySide6.QtWidgets import QComboBox, QDialog, QLabel
 
 from advisor.engine import analyze_survey
 from advisor.presentation import report_html
+from app_core.settings import get_saved_wifi_scan_profile, save_app_settings
 from qt_ui.qt_capture_dialog import GuidedCaptureDialog
 from survey.measurement_quality import assess_measurement, assess_survey_measurements
 from survey.measurement_presentation import measurement_cards
@@ -154,6 +156,48 @@ def test_native_progress_counts_requests_and_unique_observations_separately():
     assert len(progress) == 10
     assert progress[-1]["completed"] == progress[-1]["successful_reads"] == 5
     assert progress[-1]["fresh_samples"] == result[0]["samples_seen"] == 1
+
+
+@pytest.mark.parametrize("profile,attempts", [("fast", 1), ("normal", 3), ("precise", 5)])
+def test_workspace_scan_profile_controls_capture_and_is_recorded_per_point(window, qt_app, tmp_path, profile, attempts):
+    assert window.wifi_scan_profile == "precise"
+    window.open_settings_menu()
+    combo = window.settings_menu_panel.findChild(QComboBox, "wifiScanProfileCombo")
+    assert combo.currentData() == "precise"
+    combo.setCurrentIndex(combo.findData(profile))
+    assert get_saved_wifi_scan_profile() == profile
+    title = window.tr(f"wifi_scan_profile_{profile}", count=attempts)
+    assert combo.currentText() == title
+    window.close_settings_menu()
+
+    with ExitStack() as stack:
+        outcomes = [dict(status="complete", started=100, completed=200) for _ in range(attempts)]
+        interfaces, request, read, *_ = [stack.enter_context(p) for p in mock_native(outcomes, [])]
+        interfaces.return_value[0].guid = RECEIVER["id"]
+        read.side_effect = [[bss(signal=-50 + i, stamp=110 + i)] for i in range(attempts)]
+        stack.enter_context(patch("wifi.scanner.WIFI_SCAN_DELAY_SECONDS", 0))
+        start_capture(window, qt_app)
+    assert request.call_count == read.call_count == attempts
+    dialog = window.capture_dialog
+    assert dialog.phase == "review" and dialog.progress.maximum() == dialog.progress.value() == attempts
+    assert any(title in label.text() for label in dialog.findChildren(QLabel))
+    assessment = window.assess_pending_capture()
+    assert assessment.stability == ("unknown" if attempts == 1 else "stable")
+    assert assessment.collection == ("limited" if attempts == 1 else "verified")
+    dialog.primary_action()
+    path = str(tmp_path / "profile.csv")
+    window.session.save(path)
+    reopened = SurveySession(path)
+    assert reopened.measurement_points()[0]["capture"]["expected_attempts"] == attempts
+    row = reopened.rows[0]
+    assert int(row["samples_total"]) == int(row["samples_seen"]) == len(reopened.raw_scan_rows) == attempts
+    assert float(row["signal_dbm"]) == -50 + (attempts - 1) / 2
+
+
+def test_invalid_saved_scan_profile_uses_precise(tmp_path, monkeypatch):
+    monkeypatch.setenv("WIFI_HEATMAP_SETTINGS_FILE", str(tmp_path / "settings.json"))
+    assert save_app_settings({"wifi_scan_profile": ["fast"]})
+    assert get_saved_wifi_scan_profile() == "precise"
 
 
 @pytest.mark.parametrize("when", ["before", "after_request", "between"])

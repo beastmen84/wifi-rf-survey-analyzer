@@ -8,6 +8,7 @@ changing appearance or workspace ergonomics does not dirty the active survey.
 import json
 import os
 from pathlib import Path
+from app_core.constants import DEFAULT_WIFI_SCAN_PROFILE, WIFI_SCAN_PROFILES
 from app_core.file_io import atomic_write_text
 
 
@@ -20,6 +21,7 @@ FOCUS_POINT_ZOOM_PERCENT_KEY = "focus_point_zoom_percent"
 FOCUS_POINT_ZOOM_PERCENT_DEFAULT = 140
 FOCUS_POINT_ZOOM_PERCENT_OPTIONS = tuple(range(100, 201, 10))
 LAST_SURVEY_PATH_KEY = "last_survey_path"
+WIFI_SCAN_PROFILE_KEY = "wifi_scan_profile"
 
 
 def get_settings_path():
@@ -102,6 +104,19 @@ def get_saved_measurement_system(default="metric", valid_modes=None):
 def save_measurement_system(mode):
     settings = load_app_settings()
     settings[MEASUREMENT_SYSTEM_KEY] = str(mode)
+    return save_app_settings(settings)
+
+
+def get_saved_wifi_scan_profile():
+    profile = load_app_settings().get(WIFI_SCAN_PROFILE_KEY)
+    return profile if isinstance(profile, str) and profile in WIFI_SCAN_PROFILES else DEFAULT_WIFI_SCAN_PROFILE
+
+
+def save_wifi_scan_profile(profile):
+    if not isinstance(profile, str) or profile not in WIFI_SCAN_PROFILES:
+        return False
+    settings = load_app_settings()
+    settings[WIFI_SCAN_PROFILE_KEY] = profile
     return save_app_settings(settings)
 
 

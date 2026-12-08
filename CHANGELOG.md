@@ -7,6 +7,16 @@ The project uses semantic public release tags such as `v0.9.0-beta.1`,
 
 ## Unreleased
 
+## v1.5.3 - 2026-12-08
+
+- Coverage and interference surfaces stay within supported triangles and the
+  measured range. Isolated or aligned points remain visible as markers.
+- Undetermined interference remains visible as a gray marker while known
+  measurements continue to color the supported area.
+- Channel colors distinguish supported channels, and ties are resolved
+  consistently. Continuous map previews refresh stale aliases and evidence.
+- Wi-Fi measurements offer Fast (one scan), Normal (three scans) and Precise
+  (five scans) per point. Precise is the default.
 - Placing or moving a room between open walls checks the clear width after
   aligning to a wall face. Thickness review also checks the resulting fit.
 - Straight and curved edges compete by snap distance. Exact-length lines keep

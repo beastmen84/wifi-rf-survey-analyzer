@@ -62,6 +62,8 @@ def generate_live_html_export(df, bg_image, csv_file, config, tr, translations, 
     if untrusted:
         body.append(f'<div class="callout">{safe(label("untrusted", points=untrusted))}</div>')
     body.append(f'<section id="map"><h2>{safe(label("map"))}</h2><p>{safe(label("map_hint"))}</p>')
+    if payload.get("surface_available") is False:
+        body.append(f'<div class="callout">{safe(tr("live_preview_points_only"))}</div>')
     body.append(map_html(payload, label, tr))
     body.append('</section><section id="reviews">' + f'<h2>{safe(label("reviews"))}</h2>')
     for index, point in enumerate(points, 1):

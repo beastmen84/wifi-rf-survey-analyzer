@@ -1,5 +1,7 @@
 """Helpers for applying user-drawn boundary masks to rendered map grids."""
 
+from hashlib import blake2b
+
 import numpy as np
 
 
@@ -19,5 +21,5 @@ def boundary_mask_fingerprint(mask_image):
     if mask_image is None:
         return None
 
-    thumbnail = mask_image.convert("RGBA").resize((16, 16))
-    return hash(thumbnail.tobytes())
+    alpha = mask_image.convert("RGBA").getchannel("A")
+    return alpha.size, blake2b(alpha.tobytes(), digest_size=16).digest()

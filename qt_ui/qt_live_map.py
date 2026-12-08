@@ -751,6 +751,7 @@ def render_live_map_payload(
         ),
         get_color_scale_limits,
         boundary_mask_image=boundary_mask_image,
+        aliases=aliases,
     )
     return attach_ap_position_markers(
         payload,

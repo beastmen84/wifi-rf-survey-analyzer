@@ -6,6 +6,7 @@ from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QCursor
 from PySide6.QtWidgets import QApplication, QComboBox, QFrame, QLabel, QMessageBox, QVBoxLayout
 
+from app_core.constants import WIFI_SCAN_PROFILES
 from app_core.logging import log_event, log_exception
 from app_core.restart import start_replacement_process
 from app_core.settings import (
@@ -15,6 +16,7 @@ from app_core.settings import (
     save_measurement_system,
     save_theme,
     save_ui_scale,
+    save_wifi_scan_profile,
 )
 from app_core.units import MEASUREMENT_SYSTEM_OPTIONS, normalize_measurement_system
 from translations.i18n import LANGUAGE_OPTIONS, normalize_language
@@ -31,6 +33,8 @@ from qt_ui.scaling import (
 
 
 class WorkspaceSettingsMixin:
+    wifi_scan_profile: str
+
     def change_language(self, value):
         language = normalize_language(value)
         if language == self.language:
@@ -231,6 +235,15 @@ class WorkspaceSettingsMixin:
         )
         self.add_settings_row(layout, self.tr("go_to_point_zoom"), focus_zoom_combo)
 
+        scan_profile_combo = self.create_settings_combo([
+            (profile, self.tr(f"wifi_scan_profile_{profile}", count=count))
+            for profile, count in WIFI_SCAN_PROFILES.items()
+        ], self.wifi_scan_profile)
+        scan_profile_combo.setObjectName("wifiScanProfileCombo")
+        scan_profile_combo.setAccessibleName(self.tr("wifi_scan_profile"))
+        scan_profile_combo.currentIndexChanged.connect(lambda _index: self.apply_wifi_scan_profile_combo(scan_profile_combo))
+        self.add_settings_row(layout, self.tr("wifi_scan_profile"), scan_profile_combo)
+
         add_ap_memory_settings_section(self, layout)
 
         menu_width = self.spx(250)
@@ -348,3 +361,16 @@ class WorkspaceSettingsMixin:
         combo.blockSignals(True)
         combo.setCurrentIndex(max(0, combo.findData(self.measurement_system)))
         combo.blockSignals(False)
+
+    def apply_wifi_scan_profile_combo(self, combo: QComboBox):
+        profile = combo.currentData()
+        if profile == self.wifi_scan_profile:
+            return
+        if save_wifi_scan_profile(profile):
+            self.wifi_scan_profile = profile
+            return
+
+        combo.blockSignals(True)
+        combo.setCurrentIndex(combo.findData(self.wifi_scan_profile))
+        combo.blockSignals(False)
+        QMessageBox.warning(self, self.tr("warning"), self.tr("settings_save_failed"))
